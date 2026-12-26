@@ -1,0 +1,9 @@
+target/
+**/target/
+node_modules/
+frontend/dist/
+frontend/node_modules/
+src-tauri/gen/
+*.log
+.env
+config.toml

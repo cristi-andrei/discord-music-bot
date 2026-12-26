@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/bot-core"]
+# src-tauri is a separate workspace (it needs WebView2/GTK system libs to build).
+exclude = ["src-tauri"]
+default-members = ["crates/bot-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+rust-version = "1.88"
+
+[profile.release]
+lto = true
+opt-level = 3
+strip = true
+codegen-units = 1
