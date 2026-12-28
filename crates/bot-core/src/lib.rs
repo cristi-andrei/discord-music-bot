@@ -6,6 +6,7 @@ pub mod config;
 pub mod discord;
 pub mod error;
 pub mod logs;
+mod process;
 pub mod queue;
 pub mod service;
 pub mod spotify;

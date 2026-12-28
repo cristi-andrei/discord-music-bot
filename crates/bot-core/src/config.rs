@@ -123,13 +123,23 @@ pub struct AppConfig {
     pub spotify_device_name: String,
     /// One of 96, 160, 320 (kbps) for Spotify streaming.
     pub spotify_bitrate_kbps: u32,
+    pub spotify_connect_enabled: bool,
+    pub spotify_capture_auto_reconnect: bool,
+    pub spotify_capture_auto_start: bool,
     pub idle_timeout_secs: u64,
     pub default_volume_percent: u8,
+    pub normalize_loudness: bool,
+    pub youtube_cache_max_mb: u32,
+    pub keep_youtube_cache: bool,
     pub source_policy: SourcePolicy,
     #[serde(with = "snowflake_vec")]
     pub allowed_user_ids: Vec<u64>,
     #[serde(with = "snowflake_vec")]
     pub allowed_guild_ids: Vec<u64>,
+    #[serde(with = "snowflake_opt")]
+    pub last_guild_id: Option<u64>,
+    #[serde(with = "snowflake_opt")]
+    pub discord_user_id: Option<u64>,
     /// e.g. "chrome", "firefox", "edge". Passed to yt-dlp `--cookies-from-browser`.
     pub cookies_from_browser: Option<String>,
     pub theme: Theme,
@@ -142,11 +152,19 @@ impl Default for AppConfig {
         Self {
             spotify_device_name: "Discord Bot".into(),
             spotify_bitrate_kbps: 160,
+            spotify_connect_enabled: false,
+            spotify_capture_auto_reconnect: false,
+            spotify_capture_auto_start: false,
             idle_timeout_secs: 300,
             default_volume_percent: 50,
+            normalize_loudness: false,
+            youtube_cache_max_mb: 500,
+            keep_youtube_cache: false,
             source_policy: SourcePolicy::Pause,
             allowed_user_ids: Vec::new(),
             allowed_guild_ids: Vec::new(),
+            last_guild_id: None,
+            discord_user_id: None,
             cookies_from_browser: None,
             theme: Theme::System,
             start_with_windows: false,
@@ -195,6 +213,9 @@ impl AppConfig {
         }
         if self.idle_timeout_secs < 30 {
             return Err(BotError::Config("idle timeout must be at least 30 seconds".into()));
+        }
+        if self.youtube_cache_max_mb > 10_000 {
+            return Err(BotError::Config("YouTube cache limit must be 0-10000 MB".into()));
         }
         Ok(())
     }

@@ -23,12 +23,19 @@ export async function loadSettings(): Promise<AppConfig> {
 
 function fill(c: AppConfig): void {
   byId<HTMLInputElement>("device-name").value = c.spotify_device_name;
+  byId<HTMLInputElement>("connect-enabled").checked = c.spotify_connect_enabled;
+  byId<HTMLInputElement>("capture-auto-start").checked = c.spotify_capture_auto_start;
+  byId<HTMLInputElement>("capture-auto-reconnect").checked = c.spotify_capture_auto_reconnect;
   byId<HTMLSelectElement>("bitrate").value = String(c.spotify_bitrate_kbps);
   byId<HTMLSelectElement>("source-policy").value = c.source_policy;
   byId<HTMLInputElement>("default-volume").value = String(c.default_volume_percent);
+  byId<HTMLInputElement>("normalize-loudness").checked = c.normalize_loudness;
+  byId<HTMLInputElement>("youtube-cache-max").value = String(c.youtube_cache_max_mb);
+  byId<HTMLInputElement>("keep-youtube-cache").checked = c.keep_youtube_cache;
   byId<HTMLInputElement>("idle-timeout").value = String(c.idle_timeout_secs);
   byId<HTMLInputElement>("allowed-users").value = c.allowed_user_ids.join(", ");
   byId<HTMLInputElement>("allowed-guilds").value = c.allowed_guild_ids.join(", ");
+  byId<HTMLInputElement>("discord-user-id").value = c.discord_user_id ?? "";
   byId<HTMLSelectElement>("cookies").value = c.cookies_from_browser ?? "";
   byId<HTMLSelectElement>("theme").value = c.theme;
   byId<HTMLInputElement>("start-with-windows").checked = c.start_with_windows;
@@ -50,18 +57,33 @@ function readForm(): AppConfig {
   const base = loaded ?? ({} as AppConfig);
   return {
     ...base,
+    last_guild_id: byId<HTMLSelectElement>("voice-guild").value || base.last_guild_id,
     spotify_device_name: byId<HTMLInputElement>("device-name").value.trim(),
     spotify_bitrate_kbps: Number(byId<HTMLSelectElement>("bitrate").value),
+    spotify_connect_enabled: byId<HTMLInputElement>("connect-enabled").checked,
+    spotify_capture_auto_start: byId<HTMLInputElement>("capture-auto-start").checked,
+    spotify_capture_auto_reconnect: byId<HTMLInputElement>("capture-auto-reconnect").checked,
     source_policy: byId<HTMLSelectElement>("source-policy").value as AppConfig["source_policy"],
     default_volume_percent: Number(byId<HTMLInputElement>("default-volume").value),
+    normalize_loudness: byId<HTMLInputElement>("normalize-loudness").checked,
+    youtube_cache_max_mb: Number(byId<HTMLInputElement>("youtube-cache-max").value),
+    keep_youtube_cache: byId<HTMLInputElement>("keep-youtube-cache").checked,
     idle_timeout_secs: Number(byId<HTMLInputElement>("idle-timeout").value),
     allowed_user_ids: parseIds(byId<HTMLInputElement>("allowed-users").value),
     allowed_guild_ids: parseIds(byId<HTMLInputElement>("allowed-guilds").value),
+    discord_user_id: optionalDiscordId(byId<HTMLInputElement>("discord-user-id").value),
     cookies_from_browser: byId<HTMLSelectElement>("cookies").value || null,
     theme: byId<HTMLSelectElement>("theme").value as AppConfig["theme"],
     start_with_windows: byId<HTMLInputElement>("start-with-windows").checked,
     minimize_to_tray: byId<HTMLInputElement>("minimize-to-tray").checked,
   };
+}
+
+function optionalDiscordId(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!/^\d{5,20}$/.test(trimmed)) throw new Error("Your Discord user ID must contain 5-20 digits.");
+  return trimmed;
 }
 
 export function bindSettings(onSaved: () => void): void {
@@ -74,7 +96,7 @@ export function bindSettings(onSaved: () => void): void {
       applyTheme(cfg.theme);
       setMessage(
         "settings-msg",
-        res.restart_required ? "Saved. Restart the bot to apply the device name, bitrate or cookies." : "Saved.",
+        res.restart_required ? "Saved. Restart the bot to apply Spotify Connect, device name, bitrate or cookies." : "Saved.",
         6000,
       );
       onSaved();

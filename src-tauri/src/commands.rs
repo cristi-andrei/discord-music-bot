@@ -2,10 +2,11 @@
 //! the token is only reported as saved/not saved.
 
 use bot_core::config::{AppConfig, TokenStore};
+use bot_core::discord::state::{GuildView, VoiceChannelView, VoiceStatus};
 use bot_core::discord::BotSnapshot;
 use bot_core::logs::LogEntry;
 use bot_core::queue::LoopMode;
-use bot_core::service::Control;
+use bot_core::service::{Control, EnqueueUrlResult};
 use bot_core::tools::{self, ToolStatus};
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -64,10 +65,15 @@ pub async fn save_config(app: AppHandle, shell: State<'_, AppShell>, config: App
         result.map_err(err)?;
     }
     // Device name, bitrate and token take effect at the next bot start.
-    let running = shell.service.lock().await.is_some();
+    let slot = shell.service.lock().await;
+    let running = slot.is_some();
+    if let Some(service) = slot.as_ref() {
+        service.update_config(config.clone());
+    }
     let restart_required = running
         && (config.spotify_device_name != previous.spotify_device_name
             || config.spotify_bitrate_kbps != previous.spotify_bitrate_kbps
+            || config.spotify_connect_enabled != previous.spotify_connect_enabled
             || config.cookies_from_browser != previous.cookies_from_browser);
     Ok(SaveResult { restart_required })
 }
@@ -163,6 +169,160 @@ pub async fn control(
         .as_ref()
         .ok_or("The bot is not running. Check Settings → Bot token.")?;
     service.control(action).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn toggle_pause(shell: State<'_, AppShell>) -> CmdResult<()> {
+    let slot = shell.service.lock().await;
+    let service = slot
+        .as_ref()
+        .ok_or("The bot is not running. Check Settings → Bot token.")?;
+    service.control(Control::TogglePause).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn seek(shell: State<'_, AppShell>, position_ms: u64) -> CmdResult<u64> {
+    let slot = shell.service.lock().await;
+    let service = slot.as_ref().ok_or("The bot is not running.")?;
+    service.seek(position_ms).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_spotify_capture(shell: State<'_, AppShell>, enabled: bool) -> CmdResult<()> {
+    let slot = shell.service.lock().await;
+    let service = slot.as_ref().ok_or("The bot is not running.")?;
+    service.set_spotify_capture(enabled).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn list_guilds(shell: State<'_, AppShell>) -> CmdResult<Vec<GuildView>> {
+    let slot = shell.service.lock().await;
+    Ok(slot.as_ref().map(|service| service.list_guilds()).unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn list_voice_channels(shell: State<'_, AppShell>, guild_id: String) -> CmdResult<Vec<VoiceChannelView>> {
+    let guild_id = parse_discord_id(&guild_id)?;
+    let slot = shell.service.lock().await;
+    slot.as_ref()
+        .ok_or("The bot is not running.")?
+        .list_voice_channels(guild_id)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn remember_guild(shell: State<'_, AppShell>, guild_id: String) -> CmdResult<()> {
+    let guild_id = parse_discord_id(&guild_id)?;
+    remember_guild_id(&shell, guild_id)
+}
+
+#[tauri::command]
+pub async fn join_voice_channel(shell: State<'_, AppShell>, guild_id: String, channel_id: String) -> CmdResult<()> {
+    let guild_id = parse_discord_id(&guild_id)?;
+    let channel_id = parse_discord_id(&channel_id)?;
+    let slot = shell.service.lock().await;
+    let service = slot.as_ref().ok_or("The bot is not running.")?;
+    service.join_voice_channel(guild_id, channel_id).await.map_err(err)?;
+    drop(slot);
+    remember_guild_id(&shell, guild_id)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn leave_voice_channel(shell: State<'_, AppShell>) -> CmdResult<()> {
+    let slot = shell.service.lock().await;
+    slot.as_ref()
+        .ok_or("The bot is not running.")?
+        .leave_voice_channel()
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn get_voice_status(shell: State<'_, AppShell>) -> CmdResult<VoiceStatus> {
+    let slot = shell.service.lock().await;
+    match slot.as_ref() {
+        Some(service) => Ok(service.get_voice_status().await),
+        None => Ok(VoiceStatus::default()),
+    }
+}
+
+#[tauri::command]
+pub async fn join_my_channel(shell: State<'_, AppShell>) -> CmdResult<()> {
+    let config = shell.load_config().map_err(err)?;
+    let user_id = config
+        .discord_user_id
+        .ok_or("Set your Discord user ID in Settings first.")?;
+    let slot = shell.service.lock().await;
+    let service = slot.as_ref().ok_or("The bot is not running.")?;
+    service.join_user_voice_channel(user_id).await.map_err(err)?;
+    let status = service.get_voice_status().await;
+    drop(slot);
+    if let Some(guild_id) = status.guild_id {
+        remember_guild_id(&shell, parse_discord_id(&guild_id)?)?;
+    }
+    Ok(())
+}
+
+fn parse_discord_id(value: &str) -> CmdResult<u64> {
+    value.parse().map_err(|_| format!("Invalid Discord ID: {value}"))
+}
+
+fn remember_guild_id(shell: &AppShell, guild_id: u64) -> CmdResult<()> {
+    let mut config = shell.load_config().map_err(err)?;
+    config.last_guild_id = Some(guild_id);
+    config.save(&shell.paths.config_file()).map_err(err)?;
+    shell.remember_config(&config);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn enqueue_url(shell: State<'_, AppShell>, input: String) -> CmdResult<EnqueueUrlResult> {
+    if input.trim().is_empty() {
+        return Err("Enter a YouTube URL or search term.".into());
+    }
+    let slot = shell.service.lock().await;
+    let service = slot
+        .as_ref()
+        .ok_or("The bot is not running. Check Settings → Bot token.")?;
+    Ok(service.enqueue_url(&input).await)
+}
+
+#[tauri::command]
+pub async fn queue_move(
+    shell: State<'_, AppShell>,
+    from_index: u32,
+    to_index: u32,
+    from_id: String,
+    to_id: String,
+) -> CmdResult<()> {
+    let slot = shell.service.lock().await;
+    let service = slot.as_ref().ok_or("The bot is not running.")?;
+    service
+        .queue_move(from_index as usize, to_index as usize, &from_id, &to_id)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn queue_remove(shell: State<'_, AppShell>, index: u32, track_id: String) -> CmdResult<()> {
+    let slot = shell.service.lock().await;
+    let service = slot.as_ref().ok_or("The bot is not running.")?;
+    service.queue_remove(index as usize, &track_id).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn queue_play_now(shell: State<'_, AppShell>, index: u32, track_id: String) -> CmdResult<()> {
+    let slot = shell.service.lock().await;
+    let service = slot.as_ref().ok_or("The bot is not running.")?;
+    service.queue_play_now(index as usize, &track_id).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn queue_clear(shell: State<'_, AppShell>) -> CmdResult<()> {
+    let slot = shell.service.lock().await;
+    let service = slot.as_ref().ok_or("The bot is not running.")?;
+    service.control(Control::Clear).await.map_err(err)
 }
 
 #[tauri::command]

@@ -2,10 +2,11 @@
 
 A personal, locally hosted Discord music bot with a Windows desktop control app (Rust + Tauri 2).
 
-- **Spotify Connect receiver.** The PC appears in the Spotify app's device list (default name `Discord Bot`). Audio from Spotify is decoded by librespot and streamed into your Discord voice channel.
-- **YouTube player.** Links, search text and playlists, with a queue, via yt-dlp and ffmpeg.
-- **Slash commands:** `/join /leave /play /playlist /pause /resume /skip /stop /queue /nowplaying /volume /shuffle /loop /remove /clear /spotify`.
-- **Desktop UI:** Dashboard, Queue (drag to reorder), Sources, Settings, Logs. Dark, light, or follow-system theme. Tray icon.
+- **Spotify desktop capture.** Copies audio from the local Spotify app to Discord using Windows process loopback. Spotify keeps playing through your normal speakers/headphones. This is the default Spotify path.
+- **Experimental Spotify Connect receiver.** Disabled by default; enable it in Settings only if you want to test librespot Connect.
+- **YouTube player.** Links, search text and playlists, with a queue, seek slider, and voice-channel-matched Opus bitrate, via yt-dlp and ffmpeg.
+- **Slash commands:** `/join /leave /play /playlist /pause /resume /skip /stop /queue /nowplaying /seek /volume /shuffle /loop /remove /move /clear /spotify on /spotify off`.
+- **Desktop UI:** Dashboard voice picker and playback controls, Queue management, Spotify capture toggles on Dashboard and Sources, Settings, Logs. Dark, light, or follow-system theme. Tray icon.
 
 > **Personal use only.** See [Legal notes](#legal-notes) before using this with anyone else's content or accounts.
 
@@ -26,7 +27,7 @@ discord-music-bot/
 │       ├── logs.rs            # tracing layer -> in-memory ring buffer for the Logs screen
 │       ├── queue/             # Queue: FIFO, loop modes, remove/clear/shuffle/move  [unit tested]
 │       ├── youtube/           # classify input, yt-dlp wrapper, playlist parsing  [unit tested]
-│       ├── audio/             # PCM bridge into songbird; yt-dlp | ffmpeg pipeline
+│       ├── audio/             # PCM bridge, local-file ffmpeg playback, Windows Spotify loopback capture
 │       ├── spotify/           # librespot Sink (PcmHub), Spirc connect service
 │       ├── tools/             # locate / download / version-check yt-dlp and ffmpeg
 │       └── discord/           # serenity + poise + songbird: state, commands, embeds
@@ -34,7 +35,7 @@ discord-music-bot/
 │   ├── tauri.conf.json
 │   ├── src/{main.rs, shell.rs, commands.rs, tray.rs}
 │   └── icons/
-├── frontend/                  # plain TypeScript + CSS (no framework, no bundler)
+├── frontend/                  # plain TypeScript + CSS (no framework; esbuild bundle)
 │   ├── index.html, styles.css
 │   └── src/{api.ts, ui.ts, theme.ts, main.ts, views/*.ts}
 ├── .github/workflows/windows.yml   # CI: core tests + Windows installer/exe artifact
@@ -74,15 +75,17 @@ Open the link, pick your server, and authorize. Slash commands are registered gl
 
 ---
 
-## 2. Spotify setup
+## 2. Spotify desktop capture
 
-1. You need a **Spotify Premium** account. Spotify Connect playback through third-party receivers requires Premium.
-2. Install the Spotify app on any device that is signed in to the same account.
-3. Start the bot app once. A browser window opens on first login (librespot OAuth). Approve it. Credentials are cached in `%APPDATA%\DiscordMusicBot\spotify-cache\` and never written to the source tree.
-4. In Spotify, open **Devices** (speaker icon), and select the device named in Settings → Spotify → **Device name** (default `Discord Bot`).
-5. Join a voice channel and run `/join` in Discord first. Spotify audio goes to the channel of the most recent `/join`.
+1. Use Windows 11 or Windows 10 build 20348 or later. Process-loopback capture depends on the Windows Application Loopback API; older Windows 10 builds may report capture as unsupported.
+2. Open the Spotify desktop app and start playback. No virtual audio cable or Windows output-device change is needed.
+3. Join a Discord voice channel using the Dashboard Voice panel or run `/join` in Discord.
+4. Turn on **Stream Spotify to Discord** on Dashboard or Sources, or run `/spotify on`. Turn it off with the same toggle or `/spotify off`.
+5. Control track selection and playback in the Spotify desktop app. The bot does not appear as a Spotify Connect device in capture mode, and capture cannot isolate individual Spotify streams from one another.
 
-The login callback uses `http://127.0.0.1:8898/login`. Keep that port free during login.
+The capture toggle's **Auto reconnect** option retries after Spotify closes or restarts. The separate Spotify Connect receiver is experimental and defaults off; enabling it may open a browser for librespot OAuth.
+
+To avoid hearing the music twice in Discord, right-click the bot in the voice channel and choose **Mute** to silence it only for you.
 
 ---
 
@@ -95,6 +98,7 @@ The login callback uses `http://127.0.0.1:8898/login`. Keep that port free durin
 | Visual Studio 2022 Build Tools | MSVC linker and C++ compiler for `opus` and `ring` | Install "Desktop development with C++" (<https://visualstudio.microsoft.com/visual-cpp-build-tools/>) |
 | Rust (stable, 1.92+) | Tauri 2.13 and dependencies | `winget install Rustlang.Rustup`, then `rustup default stable` |
 | Node.js 20 LTS | Builds the TypeScript UI | `winget install OpenJS.NodeJS.LTS` |
+| Windows 11 or Windows 10 build 20348+ | Spotify process-loopback capture | Windows 11 recommended |
 | WebView2 Runtime | Window renderer | Preinstalled on Windows 11. Otherwise: <https://developer.microsoft.com/microsoft-edge/webview2/> |
 | Tauri CLI 2 | `cargo tauri build` | `cargo install tauri-cli --version "^2" --locked` |
 | CMake (optional) | Only if the Opus build asks for it | `winget install Kitware.CMake` |
@@ -132,10 +136,13 @@ GitHub Actions (`.github/workflows/windows.yml`) runs the same steps on `windows
 
 1. Launch the app. Go to **Settings**.
 2. Paste the bot token under **Discord bot token**, then click **Save token**. The bot starts.
-3. (Optional) Set the Spotify device name, bitrate, source policy, idle timeout, and allowed user/server IDs.
+3. (Optional) Set Spotify capture reconnect/auto-start options, the Spotify Connect receiver setting, source policy, idle timeout, allowed user/server IDs, and your Discord user ID for **Join my channel**.
 4. Go to **Sources → Tools**. Click **Download ffmpeg (Windows)** if ffmpeg is missing, and **Update yt-dlp**. Both are stored in `%APPDATA%\DiscordMusicBot\tools\`. Anything on `PATH` is used as a fallback.
-5. In Discord: `/join`, then `/play never gonna give you up` or `/play https://youtu.be/...`. Or `/playlist <playlist URL>`.
-6. Spotify: select the device in the Spotify app. The bot joins your last `/join` channel and plays.
+5. In Discord: `/join`, then `/play never gonna give you up` or `/play https://youtu.be/...`. Or `/playlist <playlist URL>`. The Queue screen can also add URLs, playlists, and search terms; if the bot is not in voice yet, it keeps the tracks queued until `/join`.
+6. Spotify capture: open the Spotify desktop app, play something, join a voice channel from the Dashboard or `/join`, then enable **Stream Spotify to Discord** or run `/spotify on`.
+7. Use the Dashboard progress slider to click or drag to a position in the current downloaded YouTube track. Keyboard users can focus it and use Left/Right to seek by five seconds, or Home/End to seek to the beginning/end. In Discord, `/seek time` accepts seconds, `mm:ss`, or `h:mm:ss` (for example, `/seek 1:23`).
+
+The bot matches its Opus encoder bitrate to the connected voice channel and reapplies it when the channel or its bitrate changes. The Dashboard shows the channel bitrate; for better sound at less than 96 kbps, raise it in Discord under **Edit Channel > Bitrate**. Seeking is unavailable during Spotify playback and until a YouTube download has completed.
 
 ### Configuration files
 
@@ -143,8 +150,10 @@ GitHub Actions (`.github/workflows/windows.yml`) runs the same steps on `windows
 |---|---|
 | `%APPDATA%\DiscordMusicBot\config.toml` | All settings except the token |
 | Windows Credential Manager → `discord-music-bot` | Discord bot token |
-| `%APPDATA%\DiscordMusicBot\spotify-cache\` | librespot login cache (keep private) |
+| `%APPDATA%\DiscordMusicBot\spotify-cache\` | librespot login cache, only when experimental Connect is enabled (keep private) |
 | `%APPDATA%\DiscordMusicBot\tools\` | yt-dlp and ffmpeg binaries |
+
+In **Settings → Playback**, **Normalize loudness** is off by default. You can set the YouTube cache limit (default **500 MB**) and enable **Keep YouTube cache**; when keep-cache is off, cached downloads are removed when the app exits. The cache is also bounded by the configured size.
 
 ---
 
@@ -156,8 +165,9 @@ GitHub Actions (`.github/workflows/windows.yml`) runs the same steps on `windows
 | Banner: **"No Discord bot token is configured"** | Save the token in Settings. |
 | `/play` says **"yt-dlp was not found"** or **"ffmpeg was not found"** | Sources → Tools → download, or install and add to `PATH`. |
 | **"Age-restricted video"** or **"YouTube is blocking requests"** | Settings → Access → *YouTube cookies from browser*: pick the browser you are logged in to. Restart the bot. Then Sources → Update yt-dlp. |
-| Spotify device not listed | Check Sources → Spotify state. Login failed: delete `spotify-cache\` and restart to log in again. Make sure the port 8898 is free. |
-| **"Spotify is playing, but the bot is not in a voice channel"** | Run `/join` in a voice channel first. |
+| Spotify capture says **"Spotify not running"** | Open the Spotify desktop app. Confirm this Windows build supports process loopback. |
+| Spotify capture reports an error | Check Logs for the raw WASAPI error. Join a voice channel first; on unsupported Windows builds update Windows or use the experimental Connect receiver. |
+| Spotify Connect receiver is not listed | It is off by default. Enable it in Settings and restart the bot. If login fails, clear `spotify-cache\` and retry; keep port 8898 free for OAuth. |
 | Slash commands missing | Wait up to an hour for Discord global command propagation. Make sure the invite used `applications.commands`. |
 | Bot leaves after a while | Auto-leave after the idle timeout (Settings → Playback). Raise the value if needed. |
 | Playlist stops early | Some entries are private/deleted and are skipped. The playlist is capped at 2000 items. |
@@ -188,13 +198,14 @@ Pinned versions (crates.io, checked 2026-12-26):
 
 ## 6. Limitations
 
-- **Spotify:** needs a Premium account. Audio is 44.1 kHz from librespot, then resampled by songbird to 48 kHz. Bitrate is 96, 160 or 320 kbps. Tracks are controlled in the Spotify app; `/skip` only skips YouTube tracks. `/pause` and `/resume` act on Spotify too.
-- **YouTube:** yt-dlp prefers WebM/Opus streams piped into ffmpeg. Some videos (live streams, certain formats) may fail and are skipped with a message. Age-restricted and bot-checked videos need browser cookies.
+- **Spotify capture:** requires supported Windows process-loopback APIs. Tracks are controlled in the Spotify desktop app; the bot is not a Connect device, and process capture cannot separate Spotify's individual audio streams. Pause mutes only the bot's Discord output; it does not pause Spotify. Skip is disabled for live capture. Use the bot's per-user Discord mute to avoid hearing duplicate audio.
+- **Spotify Connect:** experimental librespot receiver, disabled by default. Some accounts are refused decryption keys; after repeated key errors, the bot stops Connect playback and recommends desktop capture. Connect needs its own Spotify account/plan requirements.
+- **YouTube:** yt-dlp downloads audio to a temporary file before playback, preferring Opus; ffmpeg reads the completed file. The next queued tracks are prepared in the background. Downloads are cached up to the configured limit and removed after playback or at shutdown unless **Keep YouTube cache** is enabled. Some videos (live streams, certain formats) may fail and are skipped with a message. Age-restricted and bot-checked videos need browser cookies.
 - **Single active source:** the policy (pause, stop, or allow both) is configured in Settings. The default pauses the other source.
-- **Reconnects:** songbird and serenity reconnect to Discord automatically. If the bot is removed from voice, its player state is cleaned up. Playback does not resume automatically after a network drop.
+- **Reconnects:** Spotify capture can retry after Spotify restarts when Auto reconnect is enabled. If the bot is removed from voice, capture is stopped and the queue is retained.
 - **Global slash commands:** they take time to propagate. Guild-scoped commands are not implemented.
-- **Windows-only features:** the start-with-Windows toggle, Credential Manager storage, and the ffmpeg auto-download. Non-Windows builds should work with ffmpeg on `PATH`, but this has not been tested.
-- **Verification status:** see the next section. In particular, the desktop shell and frontend could not be compiled or run in the build sandbox.
+- **Windows-only features:** Spotify process-loopback capture, start-with-Windows, Credential Manager storage, and the ffmpeg auto-download. The non-Windows capture stub returns an explicit unsupported error.
+- **Verification status:** see the next section. The Windows WASAPI capture itself requires manual testing with the Spotify desktop app and a live Discord voice channel.
 
 ---
 
@@ -202,11 +213,11 @@ Pinned versions (crates.io, checked 2026-12-26):
 
 | Check | Result |
 |---|---|
-| `cargo check -p bot-core` (host, Linux x86_64) | Passes, no warnings |
-| `cargo test -p bot-core` | Passes: 31 unit tests (queue logic incl. drop-on-failure, playlist parsing, YouTube classification and args, PCM bridge, formatting helpers). |
-| `cargo tauri build` (Windows exe + installer) | Not run here (no Windows toolchain or WebKitGTK in the sandbox). Run it on Windows (section 3) or via the GitHub Actions workflow. |
-| Frontend `tsc` build | Passes (`npm --prefix frontend run build`, strict TypeScript, output in `frontend/dist`). The UI is not run against a live Tauri window here. |
-| End-to-end Discord + Spotify + YouTube playback | Not run here (no Discord bot token, Spotify Premium account, or audio device in the sandbox). Test it as described in section 3. |
+| `cargo check` | Passes on Windows |
+| `cargo test --workspace` | Passes, including queue, voice sorting/default, and PCM conversion tests |
+| `cargo check --manifest-path src-tauri\Cargo.toml` | Passes |
+| `npm --prefix frontend run build` | Passes (`tsc`, esbuild, static assets) |
+| Live WASAPI capture / Discord audio routing | Not verified in this environment; test manually with Spotify open and the bot joined to voice |
 
 ---
 
@@ -215,7 +226,7 @@ Pinned versions (crates.io, checked 2026-12-26):
 This project is for **personal use** on your own PC, with your own accounts.
 
 - **Spotify.** librespot is an unofficial, reverse-engineered client. Spotify's Terms of Service restrict the use of unofficial clients and the streaming of its content outside its official apps. Streaming Spotify audio into Discord, even privately, may violate those terms, and Spotify may restrict or revoke your account. Do not share the stream publicly. Do not record or redistribute the audio.
-- **YouTube.** YouTube's Terms of Service prohibit downloading content except where YouTube itself offers a download feature. This app streams audio through yt-dlp for playback and does not save files. Even so, using yt-dlp against YouTube may breach the terms. Do not use it for commercial purposes or to distribute copyrighted content. The YouTube Premium "API" does not exist for bots, and this project does not use it.
+- **YouTube.** YouTube's Terms of Service prohibit downloading content except where YouTube itself offers a download feature. This app temporarily downloads audio through yt-dlp for playback, then removes the cached file. Even temporary downloading may breach the terms. Do not use it for commercial purposes or to distribute copyrighted content. The YouTube Premium "API" does not exist for bots, and this project does not use it.
 - **Discord.** Follow Discord's Developer Policy and Terms of Service. Do not operate public bots that play copyrighted content.
 - **Copyright.** You are responsible for what you play. Music in servers you do not own may still be copyrighted.
 - **Credentials.** The bot token and Spotify login cache are secrets. Do not share your `%APPDATA%\DiscordMusicBot` folder or screenshots that show the token.

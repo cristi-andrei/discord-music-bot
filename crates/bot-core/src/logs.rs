@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use serde::Serialize;
+use tokio::sync::broadcast;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
@@ -31,20 +32,22 @@ impl LogBuffer {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn push(&self, level: &Level, target: &str, message: String) {
+    fn push(&self, level: &Level, target: &str, message: String) -> LogEntry {
         let mut guard = self.lock();
         guard.0 += 1;
         let seq = guard.0;
         if guard.1.len() >= CAPACITY {
             guard.1.pop_front();
         }
-        guard.1.push_back(LogEntry {
+        let entry = LogEntry {
             seq,
             time: chrono_free_time(),
             level: level.to_string(),
             target: target.to_string(),
             message,
-        });
+        };
+        guard.1.push_back(entry.clone());
+        entry
     }
 
     /// Entries with `seq > after`, oldest first (for incremental polling from the UI).
@@ -89,18 +92,26 @@ impl Visit for MessageVisitor {
 
 struct BufferLayer {
     buffer: Arc<LogBuffer>,
+    events: broadcast::Sender<LogEntry>,
 }
 
 impl<S: Subscriber> Layer<S> for BufferLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let mut visitor = MessageVisitor { message: String::new() };
         event.record(&mut visitor);
-        self.buffer
+        let entry = self
+            .buffer
             .push(event.metadata().level(), event.metadata().target(), visitor.message);
+        let _ = self.events.send(entry);
     }
 }
 
 static BUFFER: OnceLock<Arc<LogBuffer>> = OnceLock::new();
+static EVENTS: OnceLock<broadcast::Sender<LogEntry>> = OnceLock::new();
+
+pub fn subscribe() -> Option<broadcast::Receiver<LogEntry>> {
+    EVENTS.get().map(broadcast::Sender::subscribe)
+}
 
 /// Returns the process-wide log buffer, installing the tracing subscriber on first call.
 /// Safe to call more than once. Never logs secrets: serenity/songbird are kept at `warn`.
@@ -109,13 +120,18 @@ pub fn install() -> Arc<LogBuffer> {
         .get_or_init(|| {
             let buffer = Arc::new(LogBuffer::default());
             let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                EnvFilter::new("info,bot_core=debug,serenity=warn,songbird=warn,librespot=info,poise=warn")
+                EnvFilter::new(
+                    "info,bot_core=debug,serenity=warn,songbird=debug,symphonia=debug,librespot=info,poise=warn",
+                )
             });
+            let (events, _) = broadcast::channel(512);
+            let _ = EVENTS.set(events.clone());
             let _ = Registry::default()
                 .with(filter)
                 .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
                 .with(BufferLayer {
                     buffer: Arc::clone(&buffer),
+                    events,
                 })
                 .try_init();
             buffer

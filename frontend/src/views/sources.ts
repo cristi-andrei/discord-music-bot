@@ -1,7 +1,7 @@
 import type { BotStatus, ToolStatus, AppConfig } from "../api";
 import { api } from "../api";
 import { byId, el, errorText, setMessage } from "../ui";
-import { connectLabel } from "./dashboard";
+import { captureStatusLabel, connectLabel } from "./dashboard";
 
 const POLICY_LABEL: Record<string, string> = {
   pause: "Other source is paused",
@@ -11,6 +11,12 @@ const POLICY_LABEL: Record<string, string> = {
 
 export function renderSources(status: BotStatus, config: AppConfig | null): void {
   const sp = status.snapshot?.spotify;
+  const captureToggle = byId<HTMLInputElement>("src-spotify-capture");
+  captureToggle.checked = Boolean(sp?.capture_enabled);
+  captureToggle.disabled = !status.running || !status.snapshot?.voice_channel_id;
+  captureToggle.title = captureToggle.disabled && status.running ? "Join a voice channel first." : "Stream Spotify audio to Discord.";
+  byId("src-spotify-status").textContent = captureStatusLabel(sp);
+  byId<HTMLButtonElement>("src-join-shortcut").disabled = false;
   byId("src-sp-device").textContent = sp?.device_name ?? config?.spotify_device_name ?? "—";
   byId("src-sp-state").textContent = sp ? connectLabel(sp.connect) : "—";
   byId("src-sp-active").textContent = sp?.active ? "Yes" : "No";

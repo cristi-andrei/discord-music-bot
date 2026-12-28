@@ -57,12 +57,16 @@ pub fn parse_flat_line(line: &str) -> Option<TrackItem> {
         .thumbnail
         .or_else(|| entry.thumbnails.and_then(|ts| ts.into_iter().rev().find_map(|t| t.url)));
     Some(TrackItem {
+        id: TrackItem::new(&title, &url).id,
         title,
         url,
         duration_secs: entry.duration.filter(|d| d.is_finite() && *d >= 0.0).map(|d| d as u64),
         thumbnail,
         channel: entry.channel.or(entry.uploader),
         requested_by: None,
+        metadata_pending: false,
+        download_progress: None,
+        queued_at: std::time::Instant::now(),
     })
 }
 

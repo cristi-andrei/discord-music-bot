@@ -8,6 +8,7 @@ use serde::Serialize;
 use tokio::process::Command;
 
 use crate::error::{BotError, Result};
+use crate::process::hide_tokio_console;
 
 pub const YTDLP_RELEASE_BASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
 /// Windows ffmpeg build (LGPL "essentials"). Verified manually: contains bin/ffmpeg.exe.
@@ -63,7 +64,9 @@ pub fn require(tools_dir: &Path, exe: &'static str, display: &'static str) -> Re
 
 /// Runs `<tool> <arg>` and returns the first non-empty stdout line.
 pub async fn version_of(path: &Path, arg: &str) -> Option<String> {
-    let out = Command::new(path)
+    let mut command = Command::new(path);
+    hide_tokio_console(&mut command);
+    let out = command
         .arg(arg)
         .stdin(Stdio::null())
         .stderr(Stdio::null())

@@ -4,10 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-static.mjs",
+    "build": "tsc -p tsconfig.json --noEmit && esbuild src/main.ts --bundle --format=esm --target=es2020 --outfile=dist/main.js && node scripts/copy-static.mjs",
     "dev": "npm run build"
   },
   "devDependencies": {
+    "esbuild": "0.25.0",
     "typescript": "5.9.3"
   }
 }

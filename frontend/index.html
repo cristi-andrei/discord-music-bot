@@ -32,11 +32,19 @@
               <dl class="kv">
                 <dt>Status</dt><dd id="dash-status">—</dd>
                 <dt>Voice channel</dt><dd id="dash-voice">Not connected</dd>
+                <dt>Channel bitrate</dt><dd id="dash-bitrate">—</dd>
                 <dt>Active source</dt><dd id="dash-source">None</dd>
               </dl>
+              <p id="dash-bitrate-tip" class="muted small hidden">Raise the voice channel bitrate in Discord (Edit Channel &gt; Bitrate) for better sound.</p>
             </div>
             <div class="card">
-              <h2>Spotify Connect</h2>
+              <h2>Spotify capture</h2>
+              <label class="check"><input type="checkbox" id="dash-spotify-capture" /> Stream Spotify to Discord</label>
+              <p class="muted small" id="dash-spotify-status">Spotify not running</p>
+              <button class="btn small" id="dash-join-shortcut" type="button">Join a voice channel</button>
+              <p class="muted small">Right-click the bot in the voice channel and choose Mute to silence it only for you.</p>
+              <hr />
+              <h3>Spotify Connect receiver (experimental)</h3>
               <dl class="kv">
                 <dt>Device</dt><dd id="dash-sp-device">—</dd>
                 <dt>State</dt><dd id="dash-sp-state">—</dd>
@@ -44,13 +52,31 @@
               </dl>
             </div>
           </div>
+          <div class="card" id="voice-panel">
+            <h2>Voice</h2>
+            <div class="grid two">
+              <label class="field"><span>Discord server</span><select id="voice-guild" class="input"></select></label>
+              <label class="field"><span>Voice or stage channel</span><select id="voice-channel" class="input"></select></label>
+            </div>
+            <div class="row gap">
+              <button class="btn primary" id="voice-join" type="button">Join</button>
+              <button class="btn" id="voice-join-mine" type="button">Join my channel</button>
+              <button class="btn danger" id="voice-leave" type="button">Leave</button>
+            </div>
+            <p id="voice-status" class="muted small">Not connected</p>
+            <p id="voice-message" class="muted small" role="status"></p>
+          </div>
           <div class="card now">
             <div class="art" id="np-art"><span>♪</span></div>
             <div class="np-body">
               <p class="eyebrow" id="np-eyebrow">Nothing playing</p>
               <h2 class="np-title" id="np-title">—</h2>
               <p class="muted" id="np-channel"></p>
-              <div class="progress"><div class="progress-fill" id="np-fill"></div></div>
+              <div class="progress" id="np-progress" role="slider" tabindex="0" aria-label="Track position" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-disabled="true" title="Nothing to seek">
+                <div class="progress-fill" id="np-fill"></div>
+                <div class="progress-thumb" id="np-thumb"></div>
+                <div class="progress-tooltip hidden" id="np-tooltip" role="status"></div>
+              </div>
               <div class="times"><span id="np-pos">0:00</span><span id="np-dur">0:00</span></div>
               <div class="controls">
                 <button class="btn icon" id="btn-toggle" title="Play / pause">⏯</button>
@@ -76,6 +102,18 @@
             </div>
           </header>
           <div class="card">
+            <form id="queue-add-form" class="stack">
+              <label class="field"><span>Add YouTube URLs or search terms (one per line)</span>
+                <textarea id="queue-add-input" class="input queue-input" rows="3" placeholder="https://youtu.be/…&#10;artist song"></textarea>
+              </label>
+              <div class="row gap">
+                <button type="submit" class="btn primary" id="queue-add-button">Add to queue</button>
+                <span id="queue-add-message" class="muted small" role="status"></span>
+              </div>
+            </form>
+            <p id="q-voice-hint" class="muted small hidden">Use the Dashboard Voice panel or /join in Discord to start playback.</p>
+          </div>
+          <div class="card">
             <p class="eyebrow">Now playing</p>
             <p id="q-current" class="q-current">Nothing</p>
           </div>
@@ -87,10 +125,16 @@
         </section>
 
         <section id="view-sources" class="view">
-          <header class="view-head"><h1>Sources</h1><p class="muted">Spotify Connect, YouTube tools</p></header>
+          <header class="view-head"><h1>Sources</h1><p class="muted">Spotify capture and YouTube tools</p></header>
           <div class="grid two">
             <div class="card">
-              <h2>Spotify Connect</h2>
+              <h2>Spotify desktop capture</h2>
+              <label class="check"><input type="checkbox" id="src-spotify-capture" /> Stream Spotify to Discord</label>
+              <p class="muted small" id="src-spotify-status">Spotify not running</p>
+              <button class="btn small" id="src-join-shortcut" type="button">Join a voice channel</button>
+              <p class="muted small">Spotify continues playing on your speakers. Right-click the bot in the voice channel and choose Mute to silence it only for you.</p>
+              <hr />
+              <h3>Spotify Connect receiver (experimental)</h3>
               <dl class="kv">
                 <dt>Device name</dt><dd id="src-sp-device">—</dd>
                 <dt>Login / state</dt><dd id="src-sp-state">—</dd>
@@ -138,6 +182,9 @@
 
             <div class="card">
               <h2>Spotify</h2>
+              <label class="check"><input type="checkbox" id="connect-enabled" /> Enable Spotify Connect receiver (experimental)</label>
+              <label class="check"><input type="checkbox" id="capture-auto-start" /> Start streaming Spotify automatically when the bot joins a voice channel</label>
+              <label class="check"><input type="checkbox" id="capture-auto-reconnect" /> Automatically reconnect capture if Spotify restarts</label>
               <label class="field"><span>Device name</span><input id="device-name" class="input" maxlength="60" /></label>
               <label class="field"><span>Bitrate</span>
                 <select id="bitrate" class="input"><option value="96">96 kbps</option><option value="160">160 kbps</option><option value="320">320 kbps (Premium)</option></select>
@@ -154,13 +201,17 @@
                 </select>
               </label>
               <label class="field"><span>Default volume (%)</span><input id="default-volume" type="number" min="0" max="100" class="input" /></label>
+              <label class="check"><input type="checkbox" id="normalize-loudness" /> Normalize loudness</label>
               <label class="field"><span>Auto-leave after idle (seconds, min 30)</span><input id="idle-timeout" type="number" min="30" class="input" /></label>
+              <label class="field"><span>YouTube cache limit (MB, 0 disables cache)</span><input id="youtube-cache-max" type="number" min="0" max="10000" class="input" /></label>
+              <label class="check"><input type="checkbox" id="keep-youtube-cache" /> Keep YouTube cache after exit</label>
             </div>
 
             <div class="card">
               <h2>Access</h2>
               <label class="field"><span>Allowed user IDs (empty = everyone)</span><input id="allowed-users" class="input" placeholder="123456789012345678, …" /></label>
               <label class="field"><span>Allowed server IDs (empty = any)</span><input id="allowed-guilds" class="input" placeholder="123456789012345678, …" /></label>
+              <label class="field"><span>Your Discord user ID (for Join my channel)</span><input id="discord-user-id" class="input" inputmode="numeric" placeholder="123456789012345678" /></label>
               <label class="field"><span>YouTube cookies from browser (optional)</span>
                 <select id="cookies" class="input">
                   <option value="">Off</option><option value="chrome">Chrome</option><option value="edge">Edge</option>

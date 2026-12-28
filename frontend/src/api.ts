@@ -3,7 +3,10 @@
 
 declare global {
   interface Window {
-    __TAURI__?: { core: { invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> } };
+    __TAURI__?: {
+      core: { invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
+      event: { listen: (event: string, handler: () => void) => Promise<() => void> };
+    };
   }
 }
 
@@ -13,11 +16,19 @@ export type SourcePolicy = "pause" | "stop" | "allowboth";
 export interface AppConfig {
   spotify_device_name: string;
   spotify_bitrate_kbps: number;
+  spotify_connect_enabled: boolean;
+  spotify_capture_auto_reconnect: boolean;
+  spotify_capture_auto_start: boolean;
   idle_timeout_secs: number;
   default_volume_percent: number;
+  normalize_loudness: boolean;
+  youtube_cache_max_mb: number;
+  keep_youtube_cache: boolean;
   source_policy: SourcePolicy;
   allowed_user_ids: string[];
   allowed_guild_ids: string[];
+  last_guild_id: string | null;
+  discord_user_id: string | null;
   cookies_from_browser: string | null;
   theme: Theme;
   start_with_windows: boolean;
@@ -25,12 +36,21 @@ export interface AppConfig {
 }
 
 export interface TrackItem {
+  id: string;
   title: string;
   url: string;
   duration_secs: number | null;
   thumbnail: string | null;
   channel: string | null;
   requested_by: string | null;
+  metadata_pending: boolean;
+  download_progress: string | null;
+}
+
+export interface EnqueueUrlResult {
+  added: TrackItem[];
+  errors: { input: string; message: string }[];
+  needs_join: boolean;
 }
 
 export interface QueueSnapshot {
@@ -40,6 +60,7 @@ export interface QueueSnapshot {
 }
 
 export interface NowPlaying {
+  id: string;
   title: string;
   url: string;
   thumbnail: string | null;
@@ -47,6 +68,7 @@ export interface NowPlaying {
   duration_secs: number | null;
   position_secs: number;
   paused: boolean;
+  preparing: boolean;
 }
 
 export type ConnectState =
@@ -61,15 +83,25 @@ export interface SpotifyRuntime {
   active: boolean;
   playing: boolean;
   track: string | null;
+  capture_active: boolean;
+  capture_enabled: boolean;
+  capture_status: "not-running" | "ready" | "streaming" | "error";
+  capture_error: string | null;
+  connect_receiver_enabled: boolean;
 }
 
 export interface BotSnapshot {
   online: boolean;
   bot_user: string | null;
   guild_id: string | null;
+  guild_name: string | null;
   voice_channel_id: string | null;
+  voice_channel_name: string | null;
+  voice_channel_bitrate: number | null;
   source: "none" | "youtube" | "spotify";
+  paused: boolean;
   now_playing: NowPlaying | null;
+  preparing_track_id: string | null;
   queue: QueueSnapshot;
   volume_percent: number;
   spotify: SpotifyRuntime;
@@ -80,6 +112,31 @@ export interface BotStatus {
   running: boolean;
   error: string | null;
   snapshot: BotSnapshot | null;
+}
+
+export interface GuildView {
+  id: string;
+  name: string;
+}
+
+export interface VoiceChannelView {
+  id: string;
+  guild_id: string;
+  name: string;
+  channel_type: "voice" | "stage";
+  category_id: string | null;
+  category_name: string | null;
+  position: number;
+  member_count: number;
+  members: string[];
+}
+
+export interface VoiceStatus {
+  guild_id: string | null;
+  guild_name: string | null;
+  channel_id: string | null;
+  channel_name: string | null;
+  connected: boolean;
 }
 
 export interface ToolStatus {
@@ -121,6 +178,38 @@ export const api = {
   botStatus: () => invoke<BotStatus>("bot_status"),
   control: (action: string, value?: number, to?: number, mode?: string) =>
     invoke<void>("control", { action, value: value ?? null, to: to ?? null, mode: mode ?? null }),
+  togglePause: () => invoke<void>("toggle_pause"),
+  seek: (positionMs: number) => invoke<number>("seek", { positionMs }),
+  setSpotifyCapture: (enabled: boolean) => invoke<void>("set_spotify_capture", { enabled }),
+  listGuilds: () => invoke<GuildView[]>("list_guilds"),
+  listVoiceChannels: (guildId: string) => invoke<VoiceChannelView[]>("list_voice_channels", { guildId }),
+  rememberGuild: (guildId: string) => invoke<void>("remember_guild", { guildId }),
+  joinVoiceChannel: (guildId: string, channelId: string) =>
+    invoke<void>("join_voice_channel", { guildId, channelId }),
+  leaveVoiceChannel: () => invoke<void>("leave_voice_channel"),
+  getVoiceStatus: () => invoke<VoiceStatus>("get_voice_status"),
+  joinMyChannel: () => invoke<void>("join_my_channel"),
+  enqueueUrl: (input: string) => invoke<EnqueueUrlResult>("enqueue_url", { input }),
+  queueMove: (fromIndex: number, toIndex: number, fromId: string, toId: string) =>
+    invoke<void>("queue_move", { fromIndex, toIndex, fromId, toId }),
+  queueRemove: (index: number, trackId: string) => invoke<void>("queue_remove", { index, trackId }),
+  queuePlayNow: (index: number, trackId: string) => invoke<void>("queue_play_now", { index, trackId }),
+  queueClear: () => invoke<void>("queue_clear"),
+  listenQueueUpdated: (handler: () => void) => {
+    const tauri = window.__TAURI__;
+    if (!tauri) return Promise.reject(new Error("Not running inside the desktop app."));
+    return tauri.event.listen("queue-updated", handler);
+  },
+  listenStateUpdated: (handler: () => void) => {
+    const tauri = window.__TAURI__;
+    if (!tauri) return Promise.reject(new Error("Not running inside the desktop app."));
+    return tauri.event.listen("state-updated", handler);
+  },
+  listenVoiceUpdated: (handler: () => void) => {
+    const tauri = window.__TAURI__;
+    if (!tauri) return Promise.reject(new Error("Not running inside the desktop app."));
+    return tauri.event.listen("voice-updated", handler);
+  },
   toolsStatus: () => invoke<ToolStatus[]>("tools_status"),
   updateYtdlp: () => invoke<{ version: string; previous: string | null }>("update_ytdlp"),
   installFfmpeg: () => invoke<string>("install_ffmpeg"),

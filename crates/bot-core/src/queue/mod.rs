@@ -4,6 +4,8 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,8 @@ use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackItem {
+    #[serde(default = "new_track_id")]
+    pub id: String,
     pub title: String,
     /// Canonical watch URL (or search query for unresolved items).
     pub url: String,
@@ -18,19 +22,34 @@ pub struct TrackItem {
     pub thumbnail: Option<String>,
     pub channel: Option<String>,
     pub requested_by: Option<String>,
+    #[serde(default)]
+    pub metadata_pending: bool,
+    #[serde(default)]
+    pub download_progress: Option<String>,
+    #[serde(skip, default = "Instant::now")]
+    pub queued_at: Instant,
 }
 
 impl TrackItem {
     pub fn new(title: impl Into<String>, url: impl Into<String>) -> Self {
         Self {
+            id: new_track_id(),
             title: title.into(),
             url: url.into(),
             duration_secs: None,
             thumbnail: None,
             channel: None,
             requested_by: None,
+            metadata_pending: false,
+            download_progress: None,
+            queued_at: Instant::now(),
         }
     }
+}
+
+fn new_track_id() -> String {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    format!("track-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -74,6 +93,8 @@ impl fmt::Display for LoopMode {
 pub enum QueueError {
     #[error("position {index} is out of range (queue has {len} upcoming tracks)")]
     OutOfRange { index: usize, len: usize },
+    #[error("the queue changed; refresh and try again")]
+    Changed,
 }
 
 /// Serializable view used by the UI and /queue.
@@ -117,6 +138,31 @@ impl Queue {
 
     pub fn upcoming_len(&self) -> usize {
         self.upcoming.len()
+    }
+
+    /// Replaces metadata without changing a track's identity or queue position.
+    pub fn update_track(&mut self, id: &str, updated: TrackItem) -> bool {
+        if let Some(current) = self.current.as_mut().filter(|item| item.id == id) {
+            *current = updated;
+            return true;
+        }
+        if let Some(item) = self.upcoming.iter_mut().find(|item| item.id == id) {
+            *item = updated;
+            return true;
+        }
+        false
+    }
+
+    pub fn set_download_progress(&mut self, id: &str, progress: Option<String>) -> bool {
+        if let Some(item) = self.current.as_mut().filter(|item| item.id == id) {
+            item.download_progress = progress;
+            return true;
+        }
+        if let Some(item) = self.upcoming.iter_mut().find(|item| item.id == id) {
+            item.download_progress = progress;
+            return true;
+        }
+        false
     }
 
     pub fn loop_mode(&self) -> LoopMode {
@@ -190,6 +236,46 @@ impl Queue {
         Ok(())
     }
 
+    /// Moves an upcoming track only if the UI's position-to-ID mapping is still current.
+    pub fn move_item_checked(&mut self, from: usize, to: usize, from_id: &str, to_id: &str) -> Result<(), QueueError> {
+        let len = self.upcoming.len();
+        for pos in [from, to] {
+            if pos == 0 || pos > len {
+                return Err(QueueError::OutOfRange { index: pos, len });
+            }
+        }
+        if self.upcoming.get(from - 1).map(|item| item.id.as_str()) != Some(from_id)
+            || self.upcoming.get(to - 1).map(|item| item.id.as_str()) != Some(to_id)
+        {
+            return Err(QueueError::Changed);
+        }
+        self.move_item(from, to)
+    }
+
+    pub fn remove_checked(&mut self, position: usize, id: &str) -> Result<TrackItem, QueueError> {
+        let len = self.upcoming.len();
+        if position == 0 || position > len {
+            return Err(QueueError::OutOfRange { index: position, len });
+        }
+        if self.upcoming.get(position - 1).map(|item| item.id.as_str()) != Some(id) {
+            return Err(QueueError::Changed);
+        }
+        self.remove(position)
+    }
+
+    /// Starts an upcoming item immediately and puts the interrupted item back at the front.
+    pub fn play_now(&mut self, position: usize) -> Result<TrackItem, QueueError> {
+        let len = self.upcoming.len();
+        if position == 0 || position > len {
+            return Err(QueueError::OutOfRange { index: position, len });
+        }
+        let selected = self.upcoming.remove(position - 1).expect("position validated");
+        if let Some(current) = self.current.replace(selected.clone()) {
+            self.upcoming.push_front(current);
+        }
+        Ok(selected)
+    }
+
     pub fn shuffle(&mut self) {
         self.shuffle_with(&mut rand::rng());
     }
@@ -210,6 +296,11 @@ impl Queue {
     pub fn reset(&mut self) {
         self.upcoming.clear();
         self.current = None;
+    }
+
+    /// Stops the current item without discarding the upcoming tracks.
+    pub fn stop_current(&mut self) -> Option<TrackItem> {
+        self.current.take()
     }
 }
 
@@ -283,12 +374,77 @@ mod tests {
     }
 
     #[test]
+    fn stopping_current_preserves_upcoming_tracks() {
+        let mut q = Queue::new();
+        q.push_many([t(1), t(2), t(3)]);
+        q.skip();
+        assert_eq!(q.stop_current().unwrap().title, "track 1");
+        assert!(q.current().is_none());
+        assert_eq!(titles(&q), vec!["track 2", "track 3"]);
+    }
+
+    #[test]
     fn move_item_reorders() {
         let mut q = Queue::new();
         q.push_many([t(1), t(2), t(3), t(4)]);
         q.move_item(4, 1).unwrap();
         assert_eq!(titles(&q), vec!["track 4", "track 1", "track 2", "track 3"]);
         assert!(q.move_item(1, 9).is_err());
+    }
+
+    #[test]
+    fn checked_move_rejects_stale_positions() {
+        let mut q = Queue::new();
+        q.push_many([t(1), t(2), t(3)]);
+        let first = q.upcoming[0].id.clone();
+        let second = q.upcoming[1].id.clone();
+        q.move_item_checked(1, 2, &first, &second).unwrap();
+        assert_eq!(titles(&q), vec!["track 2", "track 1", "track 3"]);
+        let third = q.upcoming[2].id.clone();
+        assert_eq!(q.move_item_checked(1, 3, &second, &first), Err(QueueError::Changed));
+        assert_eq!(q.move_item_checked(1, 3, &second, &third), Ok(()));
+    }
+
+    #[test]
+    fn checked_remove_keeps_current_and_checks_last_position() {
+        let mut q = Queue::new();
+        q.push_many([t(1), t(2)]);
+        q.skip();
+        let last_id = q.upcoming[0].id.clone();
+        assert_eq!(
+            q.remove_checked(0, &last_id),
+            Err(QueueError::OutOfRange { index: 0, len: 1 })
+        );
+        assert_eq!(q.current().unwrap().title, "track 1");
+        assert_eq!(
+            q.remove_checked(2, &last_id),
+            Err(QueueError::OutOfRange { index: 2, len: 1 })
+        );
+        assert_eq!(q.remove_checked(1, "stale"), Err(QueueError::Changed));
+        assert_eq!(q.remove_checked(1, &last_id).unwrap().title, "track 2");
+    }
+
+    #[test]
+    fn play_now_preserves_interrupted_track_as_next() {
+        let mut q = Queue::new();
+        q.push_many([t(1), t(2), t(3)]);
+        q.skip();
+        assert_eq!(q.play_now(2).unwrap().title, "track 3");
+        assert_eq!(q.current().unwrap().title, "track 3");
+        assert_eq!(titles(&q), vec!["track 1", "track 2"]);
+        assert_eq!(q.play_now(3), Err(QueueError::OutOfRange { index: 3, len: 2 }));
+    }
+
+    #[test]
+    fn move_handles_up_down_and_same_position() {
+        let mut q = Queue::new();
+        q.push_many([t(1), t(2), t(3)]);
+        q.move_item(1, 3).unwrap();
+        assert_eq!(titles(&q), vec!["track 2", "track 3", "track 1"]);
+        q.move_item(3, 1).unwrap();
+        assert_eq!(titles(&q), vec!["track 1", "track 2", "track 3"]);
+        q.move_item(2, 2).unwrap();
+        assert_eq!(titles(&q), vec!["track 1", "track 2", "track 3"]);
     }
 
     #[test]
@@ -332,5 +488,19 @@ mod tests {
         let s = q.snapshot();
         assert_eq!(s.current.unwrap().title, "track 1");
         assert_eq!(s.upcoming.len(), 1);
+    }
+
+    #[test]
+    fn metadata_update_preserves_identity_and_queue_order() {
+        let mut q = Queue::new();
+        let first = t(1);
+        let first_id = first.id.clone();
+        q.push_many([first, t(2)]);
+        let mut updated = TrackItem::new("resolved title", "https://youtu.be/1");
+        updated.id = first_id.clone();
+        assert!(q.update_track(&first_id, updated));
+        assert_eq!(q.upcoming().next().unwrap().title, "resolved title");
+        assert_eq!(q.upcoming().next().unwrap().id, first_id);
+        assert_eq!(q.upcoming().nth(1).unwrap().title, "track 2");
     }
 }

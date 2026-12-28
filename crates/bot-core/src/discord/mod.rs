@@ -23,7 +23,7 @@ pub type Context<'a> = poise::Context<'a, Data, BotError>;
 /// Runs the Discord client until it stops. Only the gateway intents needed for
 /// slash commands and voice state are requested (no privileged intents).
 pub async fn run(bot: Arc<BotState>, token: String) -> Result<()> {
-    let intents = serenity::GatewayIntents::non_privileged();
+    let intents = serenity::GatewayIntents::non_privileged() | serenity::GatewayIntents::GUILD_VOICE_STATES;
     let setup_bot = Arc::clone(&bot);
 
     let framework = poise::Framework::builder()
@@ -38,6 +38,7 @@ pub async fn run(bot: Arc<BotState>, token: String) -> Result<()> {
             let bot = Arc::clone(&setup_bot);
             Box::pin(async move {
                 bot.set_http(ctx.http.clone());
+                let _ = bot.cache.set(ctx.cache.clone());
                 poise::builtins::register_globally(ctx, &framework.options().commands).await?;
                 Ok(Data { bot })
             })

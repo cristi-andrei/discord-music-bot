@@ -5,6 +5,7 @@ use serenity::all::{ChannelId, CreateEmbed, GuildId};
 
 use crate::discord::embed;
 use crate::discord::player::ActiveSource;
+use crate::discord::state::parse_seek_time_ms;
 use crate::discord::{Context, Data};
 use crate::error::{BotError, Result};
 use crate::queue::{LoopMode, TrackItem};
@@ -100,11 +101,22 @@ pub fn event_handler<'a>(
                 // The bot itself was disconnected from voice (kicked, moved out, or channel deleted).
                 let me = ctx.cache.current_user().id;
                 let was_connected = old.as_ref().is_some_and(|o| o.channel_id.is_some());
-                if new.user_id == me && new.channel_id.is_none() && was_connected {
+                if new.user_id == me {
                     if let Some(guild) = new.guild_id {
-                        data.bot.on_voice_disconnected(guild).await;
+                        match new.channel_id {
+                            Some(channel) if old.as_ref().and_then(|state| state.channel_id) != Some(channel) => {
+                                data.bot.on_voice_channel_changed(guild, channel).await;
+                            }
+                            None if was_connected => data.bot.on_voice_disconnected(guild).await,
+                            _ => {}
+                        }
                     }
                 }
+            }
+            serenity::FullEvent::ChannelUpdate { new, .. } => {
+                data.bot
+                    .on_voice_channel_bitrate_changed(new.guild_id, new.id, new.bitrate)
+                    .await;
             }
             _ => {}
         }
@@ -125,10 +137,12 @@ pub fn all() -> Vec<poise::Command<Data, BotError>> {
         stop(),
         queue(),
         nowplaying(),
+        seek(),
         volume(),
         shuffle(),
         loop_cmd(),
         remove(),
+        move_queue(),
         clear(),
         spotify(),
     ]
@@ -284,12 +298,16 @@ pub async fn nowplaying(ctx: Context<'_>) -> CmdResult {
     match snap.now_playing {
         Some(np) => {
             let item = TrackItem {
+                id: np.id,
                 title: np.title,
                 url: np.url,
                 duration_secs: np.duration_secs,
                 thumbnail: np.thumbnail,
                 channel: np.channel,
                 requested_by: None,
+                metadata_pending: false,
+                download_progress: None,
+                queued_at: std::time::Instant::now(),
             };
             let loop_mode = bot
                 .with_player(guild, |p| p.queue.loop_mode())
@@ -309,6 +327,16 @@ pub async fn nowplaying(ctx: Context<'_>) -> CmdResult {
         }
         None => reply(ctx, "Nothing is playing.").await,
     }
+}
+
+/// Seek the current YouTube track (seconds, mm:ss or h:mm:ss).
+#[poise::command(slash_command, guild_only)]
+pub async fn seek(ctx: Context<'_>, #[description = "Position: seconds, mm:ss or h:mm:ss"] time: String) -> CmdResult {
+    ctx.defer().await?;
+    let guild = guild_of(ctx)?;
+    let position_ms = parse_seek_time_ms(&time)?;
+    let actual = ctx.data().bot.seek(guild, position_ms).await?;
+    reply(ctx, format!("⏩ Seeked to {}.", embed::format_duration(actual / 1000))).await
 }
 
 /// Set the volume (0–100).
@@ -365,25 +393,39 @@ pub async fn remove(
     position: u32,
 ) -> CmdResult {
     let guild = guild_of(ctx)?;
-    let removed = ctx
-        .data()
-        .bot
-        .with_player(guild, |p| p.queue.remove(position as usize))
-        .await?
-        .map_err(|e| BotError::Queue(e.to_string()))?;
+    let removed = ctx.data().bot.queue_remove(guild, position as usize, None).await?;
     reply(ctx, format!("🗑 Removed **{}**", embed::escape_md(&removed.title))).await
+}
+
+/// Move an upcoming track to another queue position.
+#[poise::command(slash_command, guild_only, rename = "move")]
+pub async fn move_queue(
+    ctx: Context<'_>,
+    #[description = "Current queue position"]
+    #[min = 1]
+    from: u32,
+    #[description = "New queue position"]
+    #[min = 1]
+    to: u32,
+) -> CmdResult {
+    let guild = guild_of(ctx)?;
+    ctx.data()
+        .bot
+        .queue_move(guild, from as usize, to as usize, None, None)
+        .await?;
+    reply(ctx, format!("↕ Moved queue position {from} to {to}.")).await
 }
 
 /// Clear all upcoming tracks (the current one keeps playing).
 #[poise::command(slash_command, guild_only)]
 pub async fn clear(ctx: Context<'_>) -> CmdResult {
     let guild = guild_of(ctx)?;
-    let n = ctx.data().bot.with_player(guild, |p| p.queue.clear()).await?;
+    let n = ctx.data().bot.queue_clear(guild).await?;
     reply(ctx, format!("🧹 Cleared {n} upcoming tracks.")).await
 }
 
 /// Spotify Connect status and which source is active.
-#[poise::command(slash_command, guild_only)]
+#[poise::command(slash_command, guild_only, subcommands("spotify_on", "spotify_off"))]
 pub async fn spotify(ctx: Context<'_>) -> CmdResult {
     let snap = ctx.data().bot.snapshot().await;
     let connect = match &snap.spotify.connect {
@@ -398,12 +440,34 @@ pub async fn spotify(ctx: Context<'_>) -> CmdResult {
         ActiveSource::Spotify => "Spotify",
     };
     let mut text = format!(
-        "**Spotify Connect device:** {}\n**Status:** {connect}\n**Streaming now:** {}\n**Active source:** {source}",
+        "**Spotify Connect device:** {}\n**Status:** {connect}\n**Streaming now:** {}\n**Active source:** {source}\n**Desktop capture:** {}",
         snap.spotify.device_name,
         if snap.spotify.active { "yes" } else { "no" },
+        match snap.spotify.capture_status.as_str() {
+            "streaming" => "streaming to Discord",
+            "ready" => "ready",
+            "error" => snap.spotify.capture_error.as_deref().unwrap_or("error"),
+            _ => "Spotify not running",
+        },
     );
     if let Some(track) = snap.spotify.track.as_deref() {
         text.push_str(&format!("\n**Track:** {}", embed::escape_md(track)));
     }
     reply(ctx, text).await
+}
+
+/// Stream the local Spotify desktop app to the current voice channel.
+#[poise::command(slash_command, guild_only, rename = "on")]
+pub async fn spotify_on(ctx: Context<'_>) -> CmdResult {
+    let guild = guild_of(ctx)?;
+    ctx.data().bot.set_spotify_capture(guild, true).await?;
+    reply(ctx, "Spotify desktop audio is streaming to Discord.").await
+}
+
+/// Stop sending Spotify desktop audio to Discord.
+#[poise::command(slash_command, guild_only, rename = "off")]
+pub async fn spotify_off(ctx: Context<'_>) -> CmdResult {
+    let guild = guild_of(ctx)?;
+    ctx.data().bot.set_spotify_capture(guild, false).await?;
+    reply(ctx, "Spotify desktop capture stopped.").await
 }

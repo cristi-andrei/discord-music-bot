@@ -1,11 +1,12 @@
 import { api, type BotStatus, hintFor } from "./api";
-import { renderDashboard } from "./views/dashboard";
-import { renderQueue } from "./views/queue";
+import { bindSeekSlider, renderDashboard } from "./views/dashboard";
+import { bindQueueAdd, renderQueue } from "./views/queue";
 import { renderSources, refreshTools, bindToolButtons } from "./views/sources";
 import { loadSettings, bindSettings, currentConfig } from "./views/settings";
 import { bindLogs, pollLogs } from "./views/logs";
 import { byId, errorText, showBanner } from "./ui";
 import { applyTheme } from "./theme";
+import { bindVoicePicker, focusVoicePicker, refreshVoicePicker } from "./views/voice";
 
 type View = "dashboard" | "queue" | "sources" | "settings" | "logs";
 let view: View = "dashboard";
@@ -55,11 +56,46 @@ function bindPlayback(): void {
       showBanner(errorText(e), hintFor(errorText(e)));
     }
   };
-  byId("btn-toggle").addEventListener("click", async () => {
-    const status = await api.botStatus();
-    const paused = status.snapshot?.now_playing?.paused ?? status.snapshot?.spotify.playing === false;
-    await act(paused ? "resume" : "pause");
+  bindSeekSlider((positionMs) => {
+    void (async () => {
+      try {
+        await api.seek(positionMs);
+        await refreshStatus();
+      } catch (e) {
+        showBanner(errorText(e), hintFor(errorText(e)));
+      }
+    })();
   });
+  byId("btn-toggle").addEventListener("click", async () => {
+    try {
+      await api.togglePause();
+      await refreshStatus();
+    } catch (e) {
+      showBanner(errorText(e), hintFor(errorText(e)));
+    }
+  });
+  const toggleCapture = async (input: HTMLInputElement) => {
+    try {
+      await api.setSpotifyCapture(input.checked);
+      await refreshStatus();
+    } catch (e) {
+      input.checked = false;
+      showBanner(errorText(e), hintFor(errorText(e)));
+      await refreshStatus();
+    }
+  };
+  byId<HTMLInputElement>("dash-spotify-capture").addEventListener("change", (event) => {
+    void toggleCapture(event.currentTarget as HTMLInputElement);
+  });
+  byId<HTMLInputElement>("src-spotify-capture").addEventListener("change", (event) => {
+    void toggleCapture(event.currentTarget as HTMLInputElement);
+  });
+  const focusPicker = () => {
+    show("dashboard");
+    focusVoicePicker();
+  };
+  byId("dash-join-shortcut").addEventListener("click", focusPicker);
+  byId("src-join-shortcut").addEventListener("click", focusPicker);
   byId("btn-skip").addEventListener("click", () => act("skip"));
   byId("btn-stop").addEventListener("click", () => act("stop"));
   byId("btn-shuffle").addEventListener("click", () => act("shuffle"));
@@ -86,14 +122,32 @@ async function boot(): Promise<void> {
     b.addEventListener("click", () => show(b.dataset.view as View)),
   );
   bindPlayback();
+  bindVoicePicker(() => currentConfig(), () => void refreshStatus());
+  void bindQueueAdd(refreshStatus);
   bindToolButtons();
   bindLogs();
   bindSettings(() => void refreshStatus());
   try {
     await loadSettings();
+    await refreshVoicePicker(currentConfig());
   } catch (e) {
     showBanner(errorText(e));
     applyTheme("dark");
+  }
+  try {
+    await api.listenQueueUpdated(() => void refreshStatus());
+  } catch (e) {
+    showBanner(errorText(e));
+  }
+  try {
+    await api.listenStateUpdated(() => void refreshStatus());
+  } catch (e) {
+    showBanner(errorText(e));
+  }
+  try {
+    await api.listenVoiceUpdated(() => void refreshVoicePicker(currentConfig()));
+  } catch (e) {
+    showBanner(errorText(e));
   }
   show(view);
   await refreshStatus();
