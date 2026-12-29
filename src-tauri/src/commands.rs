@@ -30,7 +30,7 @@ pub struct TokenStatus {
     pub saved: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct BotStatus {
     pub running: bool,
     pub error: Option<String>,

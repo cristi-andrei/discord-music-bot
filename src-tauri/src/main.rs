@@ -7,7 +7,6 @@ mod tray;
 
 use std::time::Duration;
 
-use bot_core::queue::QueueSnapshot;
 use tauri::{Emitter, Manager, WindowEvent};
 
 use crate::shell::AppShell;
@@ -75,11 +74,31 @@ fn main() {
             });
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let mut last_queue: Option<QueueSnapshot> = None;
                 let mut last_snapshot: Option<bot_core::discord::BotSnapshot> = None;
                 let mut last_voice_catalog = None;
+                let mut last_window_visible = None;
+                let mut last_ui_event_at = None;
                 loop {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let window_visible = match handle.get_webview_window("main") {
+                        Some(window) => match (window.is_visible(), window.is_minimized()) {
+                            (Ok(visible), Ok(minimized)) => visible && !minimized,
+                            (Err(error), _) | (_, Err(error)) => {
+                                tracing::warn!("could not read main window visibility: {error}");
+                                false
+                            }
+                        },
+                        None => false,
+                    };
+                    if last_window_visible != Some(window_visible) {
+                        if let Err(error) = handle.emit("window-visibility", window_visible) {
+                            tracing::warn!("could not emit window-visibility event: {error}");
+                        }
+                        last_window_visible = Some(window_visible);
+                    }
+                    if !window_visible {
+                        continue;
+                    }
                     let shell = handle.state::<AppShell>();
                     let (snapshot, voice_catalog) = {
                         let slot = shell.service.lock().await;
@@ -88,31 +107,28 @@ fn main() {
                             None => (None, None),
                         }
                     };
-                    let current_queue = snapshot
-                        .as_ref()
-                        .map(|value| value.queue.clone())
-                        .unwrap_or(QueueSnapshot {
-                            current: None,
-                            upcoming: Vec::new(),
-                            loop_mode: bot_core::queue::LoopMode::Off,
-                        });
-                    if last_queue.as_ref() != Some(&current_queue) {
-                        if let Err(error) = handle.emit("queue-updated", current_queue.clone()) {
-                            tracing::warn!("could not emit queue-updated event: {error}");
-                        }
-                        last_queue = Some(current_queue);
-                    }
-                    if last_snapshot != snapshot {
-                        if let Err(error) = handle.emit("state-updated", snapshot.clone()) {
+                    let snapshot_changed = last_snapshot != snapshot;
+                    let voice_changed = last_voice_catalog != voice_catalog;
+                    let now = tokio::time::Instant::now();
+                    let event_window_open =
+                        last_ui_event_at.is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500));
+                    if event_window_open && snapshot_changed {
+                        let status = commands::BotStatus {
+                            running: snapshot.is_some(),
+                            error: snapshot.as_ref().and_then(|value| value.last_error.clone()),
+                            snapshot: snapshot.clone(),
+                        };
+                        if let Err(error) = handle.emit("state-updated", status) {
                             tracing::warn!("could not emit state-updated event: {error}");
                         }
                         last_snapshot = snapshot;
-                    }
-                    if last_voice_catalog != voice_catalog {
+                        last_ui_event_at = Some(now);
+                    } else if event_window_open && voice_changed {
                         if let Err(error) = handle.emit("voice-updated", ()) {
                             tracing::warn!("could not emit voice-updated event: {error}");
                         }
                         last_voice_catalog = voice_catalog;
+                        last_ui_event_at = Some(now);
                     }
                 }
             });

@@ -9,6 +9,7 @@ let currentTrackId: string | null = null;
 let dragging = false;
 let dragPositionMs = 0;
 let dragTrackId: string | null = null;
+let lastRenderedProgressKey = "";
 
 export function bindSeekSlider(onSeek: (positionMs: number) => void): void {
   const slider = byId("np-progress");
@@ -157,6 +158,7 @@ export function renderDashboard(status: BotStatus): void {
   times?.classList.toggle("hidden", Boolean(sp?.capture_active || !np || np.preparing));
   const eyebrow = byId("np-eyebrow");
   if (sp?.capture_active) {
+    lastRenderedProgressKey = "";
     eyebrow.textContent = snap?.paused ? "Paused · Spotify live capture" : "Streaming · Spotify live capture";
     byId("np-title").textContent = "Spotify (live capture)";
     byId("np-channel").textContent = "Live audio from the Spotify desktop app.";
@@ -172,17 +174,22 @@ export function renderDashboard(status: BotStatus): void {
     byId("np-title").textContent = np.title;
     byId("np-channel").textContent = np.channel ?? "";
     const pos = np.position_secs;
-    byId("np-pos").textContent = formatDuration(pos);
-    byId("np-dur").textContent = formatDuration(np.duration_secs);
-    const pct = np.duration_secs ? Math.min(100, (pos / np.duration_secs) * 100) : 0;
-    if (!dragging) {
-      byId("np-fill").style.width = `${pct}%`;
-      byId("np-thumb").style.left = `${pct}%`;
-      progress.setAttribute("aria-valuenow", String(seekPositionMs));
-      progress.setAttribute("aria-valuetext", formatDuration(pos));
+    const progressKey = `${np.id}:${pos}:${np.duration_secs ?? ""}`;
+    if (progressKey !== lastRenderedProgressKey) {
+      byId("np-pos").textContent = formatDuration(pos);
+      byId("np-dur").textContent = formatDuration(np.duration_secs);
+      const pct = np.duration_secs ? Math.min(100, (pos / np.duration_secs) * 100) : 0;
+      if (!dragging) {
+        byId("np-fill").style.width = `${pct}%`;
+        byId("np-thumb").style.left = `${pct}%`;
+        progress.setAttribute("aria-valuenow", String(seekPositionMs));
+        progress.setAttribute("aria-valuetext", formatDuration(pos));
+      }
+      lastRenderedProgressKey = progressKey;
     }
     setArt(np.thumbnail);
   } else if (sp?.active) {
+    lastRenderedProgressKey = "";
     eyebrow.textContent = sp.playing ? "Now playing · Spotify Connect" : "Paused · Spotify Connect";
     byId("np-title").textContent = sp.track ?? "Spotify";
     byId("np-channel").textContent = "Track details are shown in the Spotify app.";
@@ -194,6 +201,7 @@ export function renderDashboard(status: BotStatus): void {
     }
     setArt(null);
   } else {
+    lastRenderedProgressKey = "";
     eyebrow.textContent = "Nothing playing";
     byId("np-title").textContent = "—";
     byId("np-channel").textContent = "";

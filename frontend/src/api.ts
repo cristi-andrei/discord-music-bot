@@ -5,7 +5,9 @@ declare global {
   interface Window {
     __TAURI__?: {
       core: { invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
-      event: { listen: (event: string, handler: () => void) => Promise<() => void> };
+      event: {
+        listen: <T>(event: string, handler: (event: { payload: T }) => void) => Promise<() => void>;
+      };
     };
   }
 }
@@ -195,20 +197,20 @@ export const api = {
   queueRemove: (index: number, trackId: string) => invoke<void>("queue_remove", { index, trackId }),
   queuePlayNow: (index: number, trackId: string) => invoke<void>("queue_play_now", { index, trackId }),
   queueClear: () => invoke<void>("queue_clear"),
-  listenQueueUpdated: (handler: () => void) => {
+  listenStateUpdated: (handler: (status: BotStatus) => void) => {
     const tauri = window.__TAURI__;
     if (!tauri) return Promise.reject(new Error("Not running inside the desktop app."));
-    return tauri.event.listen("queue-updated", handler);
-  },
-  listenStateUpdated: (handler: () => void) => {
-    const tauri = window.__TAURI__;
-    if (!tauri) return Promise.reject(new Error("Not running inside the desktop app."));
-    return tauri.event.listen("state-updated", handler);
+    return tauri.event.listen<BotStatus>("state-updated", (event) => handler(event.payload));
   },
   listenVoiceUpdated: (handler: () => void) => {
     const tauri = window.__TAURI__;
     if (!tauri) return Promise.reject(new Error("Not running inside the desktop app."));
     return tauri.event.listen("voice-updated", handler);
+  },
+  listenWindowVisibility: (handler: (visible: boolean) => void) => {
+    const tauri = window.__TAURI__;
+    if (!tauri) return Promise.reject(new Error("Not running inside the desktop app."));
+    return tauri.event.listen<boolean>("window-visibility", (event) => handler(event.payload));
   },
   toolsStatus: () => invoke<ToolStatus[]>("tools_status"),
   updateYtdlp: () => invoke<{ version: string; previous: string | null }>("update_ytdlp"),

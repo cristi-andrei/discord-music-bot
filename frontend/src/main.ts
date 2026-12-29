@@ -3,7 +3,7 @@ import { bindSeekSlider, renderDashboard } from "./views/dashboard";
 import { bindQueueAdd, renderQueue } from "./views/queue";
 import { renderSources, refreshTools, bindToolButtons } from "./views/sources";
 import { loadSettings, bindSettings, currentConfig } from "./views/settings";
-import { bindLogs, pollLogs } from "./views/logs";
+import { bindLogs, pollLogs, setLogsActive } from "./views/logs";
 import { byId, errorText, showBanner } from "./ui";
 import { applyTheme } from "./theme";
 import { bindVoicePicker, focusVoicePicker, refreshVoicePicker } from "./views/voice";
@@ -11,6 +11,21 @@ import { bindVoicePicker, focusVoicePicker, refreshVoicePicker } from "./views/v
 type View = "dashboard" | "queue" | "sources" | "settings" | "logs";
 let view: View = "dashboard";
 let toolsAt = 0;
+let documentVisible = document.visibilityState === "visible";
+let nativeWindowVisible = true;
+let uiVisible = documentVisible;
+
+function syncVisibility(): void {
+  const visible = documentVisible && nativeWindowVisible;
+  if (visible === uiVisible) return;
+  uiVisible = visible;
+  setLogsActive(visible && view === "logs");
+  if (visible) {
+    void refreshStatus();
+    void refreshVoicePicker(currentConfig());
+    if (view === "logs") void pollLogs();
+  }
+}
 
 function show(next: View): void {
   view = next;
@@ -20,26 +35,29 @@ function show(next: View): void {
   document.querySelectorAll<HTMLElement>(".view").forEach((v) =>
     v.classList.toggle("active", v.id === `view-${next}`),
   );
+  setLogsActive(uiVisible && next === "logs");
   if (next === "sources") void refreshTools();
-  if (next === "logs") void pollLogs();
+  if (next === "logs" && uiVisible) void pollLogs();
+}
+
+function renderStatus(status: BotStatus): void {
+  const err = status.error ?? status.snapshot?.last_error ?? null;
+  showBanner(err, err ? hintFor(err) : "");
+  renderDashboard(status);
+  renderQueue(status, () => void refreshStatus());
+  renderSources(status, currentConfig());
 }
 
 async function refreshStatus(): Promise<void> {
   try {
-    const status: BotStatus = await api.botStatus();
-    const err = status.error ?? status.snapshot?.last_error ?? null;
-    showBanner(err, err ? hintFor(err) : "");
-    renderDashboard(status);
-    renderQueue(status, () => void refreshStatus());
-    renderSources(status, currentConfig());
+    renderStatus(await api.botStatus());
   } catch (e) {
     showBanner(errorText(e));
   }
 }
 
 async function tick(): Promise<void> {
-  if (document.hidden) return; // keep CPU near zero while the window is hidden
-  await refreshStatus();
+  if (!uiVisible) return;
   if (view === "logs") await pollLogs();
   if (view === "sources" && Date.now() - toolsAt > 30000) {
     toolsAt = Date.now();
@@ -129,30 +147,44 @@ async function boot(): Promise<void> {
   bindSettings(() => void refreshStatus());
   try {
     await loadSettings();
-    await refreshVoicePicker(currentConfig());
+    if (uiVisible) await refreshVoicePicker(currentConfig());
   } catch (e) {
     showBanner(errorText(e));
     applyTheme("dark");
   }
   try {
-    await api.listenQueueUpdated(() => void refreshStatus());
+    await api.listenStateUpdated((status) => {
+      if (uiVisible) renderStatus(status);
+    });
   } catch (e) {
     showBanner(errorText(e));
   }
   try {
-    await api.listenStateUpdated(() => void refreshStatus());
+    await api.listenVoiceUpdated(() => {
+      if (uiVisible) void refreshVoicePicker(currentConfig());
+    });
   } catch (e) {
     showBanner(errorText(e));
   }
   try {
-    await api.listenVoiceUpdated(() => void refreshVoicePicker(currentConfig()));
+    await api.listenWindowVisibility((visible) => {
+      nativeWindowVisible = visible;
+      syncVisibility();
+    });
   } catch (e) {
     showBanner(errorText(e));
   }
+  document.addEventListener("visibilitychange", () => {
+    documentVisible = document.visibilityState === "visible";
+    syncVisibility();
+  });
+  window.addEventListener("focus", () => {
+    documentVisible = document.visibilityState === "visible";
+    syncVisibility();
+  });
   show(view);
-  await refreshStatus();
+  if (uiVisible) await refreshStatus();
   window.setInterval(() => void tick(), 1500);
-  window.addEventListener("focus", () => void refreshStatus());
 }
 
 if (window.__TAURI__) {
